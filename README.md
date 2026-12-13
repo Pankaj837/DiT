@@ -1,5 +1,10 @@
 # Rectified Flow DiT — Class-Conditional CIFAR-10
 
+![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-from%20scratch-EE4C2C?logo=pytorch&logoColor=white)
+![Generative](https://img.shields.io/badge/Generative-Rectified%20Flow-6f42c1)
+![License](https://img.shields.io/badge/License-MIT-green)
+
 A from-scratch PyTorch implementation of a **Diffusion Transformer (DiT)** trained
 with the **Rectified Flow** objective — the straight-line flow-matching formulation
 used in Stable Diffusion 3 and Flux — for class-conditional image generation on
@@ -33,9 +38,11 @@ path, which is why they typically need dozens to hundreds of sampling steps.
 Rectified Flow instead trains the network to regress the velocity along the
 **straight-line interpolation** between a noise sample and a data sample:
 
-- x*t = (1 - t) * x0 + t \_ x1 (x0 ~ noise, x1 ~ data, t ~ U(0,1))
-- v_target = x1 - x0
-- loss = MSE(v_theta(x_t, t, y), v_target)
+```text
+x_t      = (1 - t) * x0 + t * x1        # x0 ~ N(0, I) noise, x1 ~ data, t ~ U(0, 1)
+v_target = x1 - x0
+loss     = MSE(v_theta(x_t, t, y), v_target)
+```
 
 Sampling is just Euler integration of `dx/dt = v_theta(x_t, t, y)` from `t=0` to `t=1`.
 Because the _training target_ is a straight path, the _learned_ field tends to be
@@ -137,13 +144,11 @@ not a different method.
 Fixed noise + fixed labels across all step counts, so each grid cell is directly
 comparable at 1 vs. 50 steps (10 classes × 8 samples per grid):
 
-- `samples/steps_001.png`
-- `samples/steps_002.png`
-- `samples/steps_004.png`
-- `samples/steps_008.png`
-- `samples/steps_050.png`
+| 1 step | 8 steps | 50 steps |
+| :---: | :---: | :---: |
+| ![1 step](samples/steps_001.png) | ![8 steps](samples/steps_008.png) | ![50 steps](samples/steps_050.png) |
 
-![50 steps](samples/steps_050.png)
+All grids: [`samples/`](samples/) (1, 2, 4, 8 and 50 steps).
 
 ## Reproducing this
 
@@ -186,3 +191,7 @@ python fid_eval.py --ckpt_path checkpoints/ckpt.pt \
 - Peebles & Xie, _"Scalable Diffusion Models with Transformers"_ (DiT), 2022
 - Liu et al., _"Flow Straight and Fast: Learning to Generate and Transfer Data with
   Rectified Flow"_, 2022
+
+## License
+
+[MIT](LICENSE)
