@@ -8,6 +8,7 @@ so the network starts as an identity function -> much more stable early training
 """
 
 import math
+
 import torch
 import torch.nn as nn
 
@@ -33,9 +34,7 @@ class TimestepEmbedder(nn.Module):
     def timestep_embedding(t, dim, max_period=10000):
         # t: (B,) float in [0, 1]. Scale to a wide range like standard sinusoidal embeddings.
         half = dim // 2
-        freqs = torch.exp(
-            -math.log(max_period) * torch.arange(half, dtype=torch.float32, device=t.device) / half
-        )
+        freqs = torch.exp(-math.log(max_period) * torch.arange(half, dtype=torch.float32, device=t.device) / half)
         args = t[:, None].float() * 1000.0 * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:
@@ -96,7 +95,7 @@ def get_2d_sincos_pos_embed(embed_dim, grid_size):
 
     def embed_1d(dim, pos):
         omega = torch.arange(dim // 2, dtype=torch.float32) / (dim / 2.0)
-        omega = 1.0 / (10000 ** omega)
+        omega = 1.0 / (10000**omega)
         pos = pos.reshape(-1)
         out = pos[:, None] * omega[None, :]
         return torch.cat([torch.sin(out), torch.cos(out)], dim=1)
@@ -123,9 +122,6 @@ class DiTBlock(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden_size, 6 * hidden_size),
         )
-        # zero-init so each block starts as identity
-        nn.init.zeros_(self.adaLN_modulation[-1].weight)
-        nn.init.zeros_(self.adaLN_modulation[-1].bias)
 
     def forward(self, x, c):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(c).chunk(6, dim=-1)
@@ -146,10 +142,6 @@ class FinalLayer(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden_size, 2 * hidden_size),
         )
-        nn.init.zeros_(self.adaLN_modulation[-1].weight)
-        nn.init.zeros_(self.adaLN_modulation[-1].bias)
-        nn.init.zeros_(self.linear.weight)
-        nn.init.zeros_(self.linear.bias)
 
     def forward(self, x, c):
         shift, scale = self.adaLN_modulation(c).chunk(2, dim=-1)
@@ -182,23 +174,45 @@ class DiT(nn.Module):
         self.t_embedder = TimestepEmbedder(hidden_size)
         self.y_embedder = LabelEmbedder(num_classes, hidden_size, class_dropout_prob)
 
-        num_patches = self.x_embedder.num_patches
         grid_size = img_size // patch_size
         pos_embed = get_2d_sincos_pos_embed(hidden_size, grid_size)
         self.register_buffer("pos_embed", pos_embed.unsqueeze(0), persistent=False)
 
-        self.blocks = nn.ModuleList([
-            DiTBlock(hidden_size, num_heads, mlp_ratio) for _ in range(depth)
-        ])
+        self.blocks = nn.ModuleList([DiTBlock(hidden_size, num_heads, mlp_ratio) for _ in range(depth)])
         self.final_layer = FinalLayer(hidden_size, patch_size, self.out_chans)
 
-        self.apply(self._basic_init)
+        self.initialize_weights()
 
-    def _basic_init(self, module):
-        if isinstance(module, nn.Linear):
-            nn.init.xavier_uniform_(module.weight)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
+    def initialize_weights(self):
+        """DiT reference initialization (Peebles & Xie, facebookresearch/DiT).
+
+        The generic Xavier init must run FIRST and the adaLN-Zero layers be zeroed AFTER it;
+        the other order re-randomizes them and the blocks no longer start as the identity.
+        """
+
+        def _basic_init(module):
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+
+        self.apply(_basic_init)
+
+        w = self.x_embedder.proj.weight.data  # patch embedding initialized like a linear layer
+        nn.init.xavier_uniform_(w.view(w.shape[0], -1))
+        nn.init.zeros_(self.x_embedder.proj.bias)
+        nn.init.normal_(self.y_embedder.embedding_table.weight, std=0.02)
+        nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
+        nn.init.normal_(self.t_embedder.mlp[2].weight, std=0.02)
+
+        # adaLN-Zero: zero every modulation layer and the output projection.
+        for block in self.blocks:
+            nn.init.zeros_(block.adaLN_modulation[-1].weight)
+            nn.init.zeros_(block.adaLN_modulation[-1].bias)
+        nn.init.zeros_(self.final_layer.adaLN_modulation[-1].weight)
+        nn.init.zeros_(self.final_layer.adaLN_modulation[-1].bias)
+        nn.init.zeros_(self.final_layer.linear.weight)
+        nn.init.zeros_(self.final_layer.linear.bias)
 
     def unpatchify(self, x):
         # x: (B, N, patch_size**2 * C) -> (B, C, H, W)
@@ -237,14 +251,40 @@ class DiT(nn.Module):
         return uncond + cfg_scale * (cond - uncond)
 
 
+MODEL_CONFIGS = {
+    # The configuration used for every reported result.
+    "DiT-S/2": dict(patch_size=2, hidden_size=384, depth=12, num_heads=6),
+    # A few-hundred-thousand-parameter model for tests and smoke runs; not meant to be trained.
+    "DiT-tiny": dict(patch_size=4, hidden_size=64, depth=2, num_heads=2),
+}
+
+
+def build_model(name="DiT-S/2", **kwargs):
+    """Build a DiT from a named configuration in MODEL_CONFIGS."""
+    if name not in MODEL_CONFIGS:
+        raise ValueError(f"Unknown model {name!r}; choose from {sorted(MODEL_CONFIGS)}")
+    return DiT(**MODEL_CONFIGS[name], **kwargs)
+
+
 def dit_s_2(**kwargs):
-    return DiT(patch_size=2, hidden_size=384, depth=12, num_heads=6, **kwargs)
+    return build_model("DiT-S/2", **kwargs)
+
+
+def load_model_from_checkpoint(path, device, use_ema=True):
+    """Rebuild the model a train.py checkpoint was saved from and load its (EMA) weights, in eval mode.
+
+    Checkpoints written before `model_name` was stored are DiT-S/2.
+    """
+    ckpt = torch.load(path, map_location=device)
+    model = build_model(ckpt.get("model_name", "DiT-S/2"), num_classes=10).to(device)
+    model.load_state_dict(ckpt["ema"] if use_ema else ckpt["model"])
+    return model.eval()
 
 
 if __name__ == "__main__":
     m = dit_s_2(num_classes=10)
     n_params = sum(p.numel() for p in m.parameters())
-    print(f"Params: {n_params/1e6:.1f}M")
+    print(f"Params: {n_params / 1e6:.1f}M")
     x = torch.randn(4, 3, 32, 32)
     t = torch.rand(4)
     y = torch.randint(0, 10, (4,))

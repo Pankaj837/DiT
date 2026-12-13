@@ -1,4 +1,4 @@
 torch>=2.1
-torchvision
-torchmetrics[image]
-wandb
+torchvision>=0.16
+torchmetrics[image]>=1.0   # FID (fid_eval.py)
+# optional: wandb>=0.16 for --wandb logging

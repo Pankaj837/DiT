@@ -4,6 +4,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-from%20scratch-EE4C2C?logo=pytorch&logoColor=white)
 ![Generative](https://img.shields.io/badge/Generative-Rectified%20Flow-6f42c1)
 ![License](https://img.shields.io/badge/License-MIT-green)
+[![CI](https://github.com/Pankaj837/DiT/actions/workflows/ci.yml/badge.svg)](https://github.com/Pankaj837/DiT/actions/workflows/ci.yml)
 
 A from-scratch PyTorch implementation of a **Diffusion Transformer (DiT)** trained
 with the **Rectified Flow** objective — the straight-line flow-matching formulation
@@ -21,7 +22,7 @@ step-count ablation (1 → 50 Euler steps) evaluated via FID.
 
 |            |                                                                                          |
 | ---------- | ---------------------------------------------------------------------------------------- |
-| Model      | DiT-S/2, ~30M parameters                                                                 |
+| Model      | DiT-S/2, 32.5M parameters                                                                |
 | Objective  | Rectified Flow (velocity regression)                                                     |
 | Dataset    | CIFAR-10, class-conditional (10 classes)                                                 |
 | Guidance   | Classifier-free guidance (CFG), 10% label dropout during training                        |
@@ -52,11 +53,12 @@ in far fewer integration steps. That claim is what this project tests empiricall
 ## Architecture
 
 - **DiT-S/2**: 2×2 patchify on 32×32 CIFAR images (16×16 = 256 patch tokens),
-  hidden size 384, depth 12, 6 attention heads, ~30M params.
+  hidden size 384, depth 12, 6 attention heads, 32.5M params.
 - **adaLN-Zero conditioning**: each transformer block predicts 6 modulation vectors
   (shift/scale/gate for attention and MLP) from a conditioning vector `c = t_emb + y_emb`.
   Modulation layers are zero-initialized so the network starts as an identity function —
-  this is the standard trick that makes DiT training stable from step 0.
+  this is the standard trick that makes DiT training stable from step 0. (The reported run
+  did not actually get this; see [Known issues in the reported run](#known-issues-in-the-reported-run).)
 - **Timestep embedding**: sinusoidal embedding of continuous flow-time `t ∈ [0,1]`, fed
   through an MLP.
 - **Label embedding**: a learned embedding table with an extra "null" row, randomly
@@ -122,7 +124,7 @@ image realism?
 ### Interpretation
 
 This run was trained for **30,000 steps**, well short of convergence for a
-30M-parameter model on CIFAR-10 (a fully converged run would target 150k-300k+
+32.5M-parameter model on CIFAR-10 (a fully converged run would target 150k-300k+
 steps). That training budget explains both numbers above:
 
 - **FID is high in absolute terms** (174 at 50 steps, vs. <10 for a converged
@@ -138,6 +140,23 @@ steps). That training budget explains both numbers above:
 In other words: this run validates the **pipeline and the Rectified Flow step-count
 trend**, at reduced training scale. The natural next step is more training steps,
 not a different method.
+
+## Known issues in the reported run
+
+Adding a test suite to this repository surfaced bugs in the code that produced the results above.
+They are fixed now; the reported numbers still come from the original run and were **not** recomputed.
+
+| Issue in the original code | Effect on the reported run | Fixed |
+|---|---|---|
+| `DiT.__init__` zero-initialized the adaLN modulation layers, then re-initialized every `nn.Linear` with Xavier | **No adaLN-Zero**: blocks did not start as the identity, which slows and destabilizes early training | Reference DiT init order; a test checks every block is the identity at init |
+| EMA with a constant decay of 0.9999 from step 0 | After 30k steps ~5% of the EMA weights were still the random init (0.9999³⁰⁰⁰⁰ ≈ 0.05), and samples come from the EMA | `--ema_warmup` ramps the decay up (off by default so the original run stays reproducible) |
+| `--amp` always used bf16 | Kaggle's T4 / P100 have no native bf16, so mixed precision gave little or no speed-up | bf16 where supported, otherwise fp16 with loss scaling |
+| Checkpoints stored one fewer step than completed | A resumed run repeated one update | `step` now counts completed updates |
+| FID's real images were randomly flipped training images, recomputed for each step count, with no seed | Small run-to-run noise in FID | Real statistics computed once from un-augmented images; seeded samples |
+| `sample.py` / `fid_eval.py` `--use_ema` could not be switched off | — | `--no_ema` |
+
+Both training bugs bias the reported run towards *worse* samples, so a retrained model should match or beat
+these numbers at the same step budget.
 
 ## Sample grids
 
@@ -155,7 +174,8 @@ All grids: [`samples/`](samples/) (1, 2, 4, 8 and 50 steps).
 ```bash
 pip install -r requirements.txt
 
-python model.py   # sanity check: forward pass shapes + param count
+python model.py                                   # forward pass shapes + parameter count
+python train.py --smoke_test --ckpt_path /tmp/smoke.pt   # whole training loop on CPU in seconds, no download
 
 python train.py --total_steps 30000 --batch_size 128 --amp \
     --ckpt_path checkpoints/ckpt.pt
@@ -166,25 +186,50 @@ python sample.py --ckpt_path checkpoints/ckpt.pt \
 
 python fid_eval.py --ckpt_path checkpoints/ckpt.pt \
     --steps 1 2 4 8 50 --n_samples 5000
+
+python class_eval.py --ckpt_path checkpoints/ckpt.pt \
+    --n_per_class 100 --steps 50 --cfg_scale 1.5
 ```
+
+Add `--ema_warmup` to the training command for new runs. All scripts take `--seed` (default 0) and
+`--help` lists every option.
+
+The class-conditioning accuracy above was measured in a separate notebook that is not in this
+repository; `class_eval.py` implements the same protocol (a CNN trained for 5 epochs on real CIFAR-10,
+100 samples per class) so new runs can be checked the same way.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q          # 20 CPU tests, no downloads
+ruff check . && ruff format --check .
+```
+
+The tests cover the model (shapes, parameter count, identity-at-init, patchify round trip, CFG, label
+dropout), the sampler (Euler is exact for a constant velocity field), the loss target, the LR and EMA
+schedules, and a full train → checkpoint → resume → sample run on a tiny model.
 
 ## What I'd do with more compute
 
-- Resume training to 150k-300k steps — the checkpoint/resume design already
-  supports this with no code changes.
+- Retrain with the fixed initialization and `--ema_warmup`, then to 150k-300k steps — the
+  checkpoint/resume design already supports this with no code changes.
 - Full 50k-sample FID protocol instead of the 5k budget used here.
 - Sweep CFG scale (currently fixed at 1.5) alongside step count.
 
 ## Files
 
-| File          | Purpose                                                                  |
-| ------------- | ------------------------------------------------------------------------ |
-| `model.py`    | DiT architecture (patchify, adaLN-Zero blocks, timestep/class embedding) |
-| `rf.py`       | Rectified Flow loss + Euler ODE sampler with CFG                         |
-| `data.py`     | CIFAR-10 loading, normalization                                          |
-| `train.py`    | Training loop: checkpoint/resume, EMA, bf16, cosine LR                   |
-| `sample.py`   | Generates comparable sample grids across step counts                     |
-| `fid_eval.py` | FID computation swept across step counts                                 |
+| File | Purpose |
+| --- | --- |
+| `model.py` | DiT architecture (patchify, adaLN-Zero blocks, timestep/class embedding), named configs, checkpoint loading |
+| `rf.py` | Rectified Flow loss + Euler ODE sampler with CFG |
+| `data.py` | CIFAR-10 loading, normalization to [-1, 1] |
+| `train.py` | Training loop: checkpoint/resume, EMA (optional warmup), mixed precision, cosine LR, smoke-test mode |
+| `sample.py` | Comparable sample grids across step counts (fixed noise and labels) |
+| `fid_eval.py` | FID swept across step counts |
+| `class_eval.py` | Class-conditioning accuracy with a CNN trained on real CIFAR-10 |
+| `tests/` | pytest suite (CPU, no downloads), run by GitHub Actions on every push |
+| `notebooks/kaggle_run_log.ipynb` | Record of the original Kaggle training run, with the code as it was then |
 
 ## References
 
