@@ -27,7 +27,7 @@ step-count ablation (1 → 50 Euler steps) evaluated via FID.
 | Dataset    | CIFAR-10, class-conditional (10 classes)                                                 |
 | Guidance   | Classifier-free guidance (CFG), 10% label dropout during training                        |
 | Training   | 30,000 steps, bf16, AdamW, cosine LR, EMA weights                                        |
-| Evaluation | FID (5k samples) and class-conditioning accuracy, swept across 1/2/4/8/50 sampling steps |
+| Evaluation | FID (5k samples) at 1/2/4/8/50 sampling steps; class-conditioning accuracy (1,000 samples) |
 | Hardware   | Kaggle free-tier GPU (T4/P100), session-limited                                          |
 
 ---
