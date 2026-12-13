@@ -42,3 +42,32 @@ def test_smoke_run_checkpoints_resumes_and_samples(tmp_path):
     out = tmp_path / "samples"
     sample.main(["--ckpt_path", ckpt, "--out_dir", str(out), "--steps", "1", "2", "--n_per_class", "2"])
     assert sorted(p.name for p in out.iterdir()) == ["steps_001.png", "steps_002.png"]
+
+
+def test_grad_accumulation_matches_one_big_batch():
+    # Two micro-batches of 4 must give the same gradient as one batch of 8 (the loss is a mean).
+    from model import build_model
+
+    torch.manual_seed(0)
+    model = build_model("DiT-tiny", num_classes=10)
+    torch.nn.init.normal_(model.final_layer.linear.weight, std=0.02)
+    x, y = torch.rand(8, 3, 32, 32) * 2 - 1, torch.randint(0, 10, (8,))
+    x0, t = torch.randn(8, 3, 32, 32), torch.rand(8)
+
+    def grads(chunks):
+        model.zero_grad()
+        for idx in chunks:
+            xt = (1 - t[idx].view(-1, 1, 1, 1)) * x0[idx] + t[idx].view(-1, 1, 1, 1) * x[idx]
+            loss = ((model(xt, t[idx], y[idx]) - (x[idx] - x0[idx])) ** 2).mean() / len(chunks)
+            loss.backward()
+        return model.final_layer.linear.weight.grad.clone()
+
+    full = grads([slice(0, 8)])
+    accumulated = grads([slice(0, 4), slice(4, 8)])
+    assert torch.allclose(full, accumulated, atol=1e-6)
+
+
+def test_smoke_run_with_grad_accumulation(tmp_path):
+    ckpt = str(tmp_path / "ckpt.pt")
+    train.main(["--smoke_test", "--grad_accum", "2", "--ckpt_path", ckpt])
+    assert torch.load(ckpt)["step"] == 6

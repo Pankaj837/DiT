@@ -90,7 +90,13 @@ def parse_args(argv=None):
     p.add_argument("--data_root", type=str, default="./data")
     p.add_argument("--ckpt_path", type=str, default="./checkpoints/ckpt.pt")
     p.add_argument("--total_steps", type=int, default=300_000)
-    p.add_argument("--batch_size", type=int, default=256)
+    p.add_argument("--batch_size", type=int, default=256, help="Micro-batch size per forward/backward pass.")
+    p.add_argument(
+        "--grad_accum",
+        type=int,
+        default=1,
+        help="Micro-batches per update (effective batch = batch_size x grad_accum).",
+    )
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--warmup_steps", type=int, default=1000)
     p.add_argument("--ema_decay", type=float, default=0.9999)
@@ -174,29 +180,32 @@ def main(argv=None):
             print(f"Hit time budget ({args.time_budget_hours} h), checkpointing and exiting cleanly.")
             break
 
-        try:
-            x1, y = next(data_iter)
-        except StopIteration:
-            data_iter = iter(loader)
-            x1, y = next(data_iter)
-        x1, y = x1.to(device, non_blocking=True), y.to(device, non_blocking=True)
-
         lr = args.lr * cosine_lr_factor(step, args.warmup_steps, args.total_steps)
         for g in optimizer.param_groups:
             g["lr"] = lr
 
+        # One optimizer update = grad_accum micro-batches of batch_size (effective batch = their product).
         optimizer.zero_grad(set_to_none=True)
-        with torch.autocast(device_type=device, dtype=amp_dtype, enabled=use_amp):
-            loss = rf.loss(model, x1, y)
+        loss_sum = 0.0
+        for _ in range(args.grad_accum):
+            try:
+                x1, y = next(data_iter)
+            except StopIteration:
+                data_iter = iter(loader)
+                x1, y = next(data_iter)
+            x1, y = x1.to(device, non_blocking=True), y.to(device, non_blocking=True)
+            with torch.autocast(device_type=device, dtype=amp_dtype, enabled=use_amp):
+                loss = rf.loss(model, x1, y) / args.grad_accum
+            (scaler.scale(loss) if scaler is not None else loss).backward()
+            loss_sum += loss.item()
+        loss = torch.tensor(loss_sum)
 
         if scaler is not None:
-            scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             scaler.step(optimizer)
             scaler.update()
         else:
-            loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
 
