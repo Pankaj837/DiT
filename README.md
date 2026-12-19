@@ -80,7 +80,50 @@ that constraint rather than around it being an inconvenience:
 
 ## Results
 
-### FID vs. number of sampling steps
+### Retrained after the bug fixes (same 30k-step budget)
+
+Testing this repository surfaced bugs in the code behind the original run (see
+[Known issues in the reported run](#known-issues-in-the-reported-run)): above all, adaLN-Zero was silently
+undone at initialization, and the EMA weights still held about 5% of the random init. After fixing them, the
+model was retrained with **the same recipe and budget** — DiT-S/2, 30,000 steps, effective batch 128
+(`--batch_size 32/64 --grad_accum 4/2` to fit a 6 GB RTX 3050 Laptop GPU), bf16, cosine LR, plus `--ema_warmup` —
+and evaluated with the same protocol (5,000 samples, CFG 1.5, `fid_eval.py`, `class_eval.py`).
+
+| Sampling steps | FID, original run | FID, retrained |
+| ---: | ---: | ---: |
+| 1 | 396.60 | **332.23** |
+| 2 | 323.10 | **142.87** |
+| 4 | 270.52 | **65.08** |
+| 8 | 222.46 | **46.53** |
+| 50 | 174.56 | **38.68** |
+
+| Class-conditioning accuracy (50 steps, 1,000 samples) | Original run | Retrained |
+| --- | ---: | ---: |
+| Overall | 28.7% | **73.2%** |
+| Best / worst class | ship 100% / horse 0% | frog 92% / dog 51% |
+
+- **4.5x lower FID at 50 steps** and **4.8x lower at 8 steps**, from the same number of training steps: the
+  original run's poor quality was mostly the bugs, not the step budget.
+- The step-count trend now matches what Rectified Flow promises: **8 steps already reach FID 46.5**, within 8 points
+  of 50 steps.
+- Conditioning now works for every class (51-92%) instead of only ship and deer; the hardest classes are the
+  visually similar cat/dog and bird pairs.
+- The classifier used by `class_eval.py` reaches 86.6% on the real CIFAR-10 test set.
+
+| Retrained, 1 step | Retrained, 8 steps | Retrained, 50 steps | Original run, 50 steps |
+| :---: | :---: | :---: | :---: |
+| ![](samples/retrained/steps_001.png) | ![](samples/retrained/steps_008.png) | ![](samples/retrained/steps_050.png) | ![](samples/steps_050.png) |
+
+**Weights:** the retrained EMA weights (130 MB) are attached to the
+[`retrained-30k` release](https://github.com/Pankaj837/DiT/releases/tag/retrained-30k):
+
+```bash
+python sample.py --ckpt_path dit_s2_cifar10_rf_ema_30k.pt --steps 1 2 4 8 50 --cfg_scale 1.5
+```
+
+The sections below describe the **original run** and its numbers, kept as they were reported.
+
+### FID vs. number of sampling steps (original run)
 
 5,000 generated samples per step count, CFG scale 1.5, compared against real CIFAR-10
 via Inception-based FID:
@@ -99,7 +142,7 @@ only 8 function evaluations. This is the qualitative signature Rectified Flow
 predicts: most of the achievable quality at a given training budget is recovered
 in very few steps, rather than needing 50+.
 
-### Class-conditioning accuracy
+### Class-conditioning accuracy (original run)
 
 A separate classifier was trained on real CIFAR-10 (5 epochs, reaching ~79% train
 accuracy) and used to check whether generated images actually match their intended
@@ -121,7 +164,7 @@ image realism?
 | plane | 1.0%     |
 | horse | 0.0%     |
 
-### Interpretation
+### Interpretation (original run)
 
 This run was trained for **30,000 steps**, well short of convergence for a
 32.5M-parameter model on CIFAR-10 (a fully converged run would target 150k-300k+
@@ -155,10 +198,10 @@ They are fixed now; the reported numbers still come from the original run and we
 | FID's real images were randomly flipped training images, recomputed for each step count, with no seed | Small run-to-run noise in FID | Real statistics computed once from un-augmented images; seeded samples |
 | `sample.py` / `fid_eval.py` `--use_ema` could not be switched off | — | `--no_ema` |
 
-Both training bugs bias the reported run towards *worse* samples, so a retrained model should match or beat
-these numbers at the same step budget.
+Both training bugs biased the original run towards *worse* samples. Retraining with the fixes at the same budget
+confirmed it: FID at 50 steps fell from 174.56 to 38.68 (see the top of [Results](#results)).
 
-## Sample grids
+## Sample grids (original run)
 
 Fixed noise + fixed labels across all step counts, so each grid cell is directly
 comparable at 1 vs. 50 steps (10 classes × 8 samples per grid):
@@ -212,8 +255,8 @@ schedules, and a full train → checkpoint → resume → sample run on a tiny m
 
 ## What I'd do with more compute
 
-- Retrain with the fixed initialization and `--ema_warmup`, then to 150k-300k steps — the
-  checkpoint/resume design already supports this with no code changes.
+- Train the fixed model to 150k-300k steps — the checkpoint/resume design already supports this with no
+  code changes.
 - Full 50k-sample FID protocol instead of the 5k budget used here.
 - Sweep CFG scale (currently fixed at 1.5) alongside step count.
 

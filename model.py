@@ -273,12 +273,22 @@ def dit_s_2(**kwargs):
 def load_model_from_checkpoint(path, device, use_ema=True):
     """Rebuild the model a train.py checkpoint was saved from and load its (EMA) weights, in eval mode.
 
-    Checkpoints written before `model_name` was stored are DiT-S/2.
+    Checkpoints written before `model_name` was stored are DiT-S/2. A weights-only file made by
+    `export_ema_weights` holds just the EMA weights, so it cannot be loaded with use_ema=False.
     """
     ckpt = torch.load(path, map_location=device)
+    key = "ema" if use_ema else "model"
+    if key not in ckpt:
+        raise KeyError(f"{path} has no {key!r} weights (a weights-only export holds only 'ema')")
     model = build_model(ckpt.get("model_name", "DiT-S/2"), num_classes=10).to(device)
-    model.load_state_dict(ckpt["ema"] if use_ema else ckpt["model"])
+    model.load_state_dict(ckpt[key])
     return model.eval()
+
+
+def export_ema_weights(ckpt_path, out_path):
+    """Write a small weights-only file (EMA weights + model name + step) from a training checkpoint."""
+    ckpt = torch.load(ckpt_path, map_location="cpu")
+    torch.save({"ema": ckpt["ema"], "model_name": ckpt.get("model_name", "DiT-S/2"), "step": ckpt["step"]}, out_path)
 
 
 if __name__ == "__main__":

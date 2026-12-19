@@ -1,5 +1,6 @@
 import math
 
+import pytest
 import torch
 
 import sample
@@ -71,3 +72,16 @@ def test_smoke_run_with_grad_accumulation(tmp_path):
     ckpt = str(tmp_path / "ckpt.pt")
     train.main(["--smoke_test", "--grad_accum", "2", "--ckpt_path", ckpt])
     assert torch.load(ckpt)["step"] == 6
+
+
+def test_exported_weights_sample_like_the_full_checkpoint(tmp_path):
+    from model import export_ema_weights, load_model_from_checkpoint
+
+    ckpt, weights = str(tmp_path / "ckpt.pt"), str(tmp_path / "weights.pt")
+    train.main(["--smoke_test", "--ckpt_path", ckpt])
+    export_ema_weights(ckpt, weights)
+    a, b = load_model_from_checkpoint(ckpt, "cpu"), load_model_from_checkpoint(weights, "cpu")
+    for (name, p), (_, q) in zip(a.state_dict().items(), b.state_dict().items(), strict=True):
+        assert torch.equal(p, q), name
+    with pytest.raises(KeyError):
+        load_model_from_checkpoint(weights, "cpu", use_ema=False)
