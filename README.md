@@ -108,7 +108,9 @@ and evaluated with the same protocol (5,000 samples, CFG 1.5, `fid_eval.py`, `cl
   of 50 steps.
 - Conditioning now works for every class (51-92%) instead of only ship and deer; the hardest classes are the
   visually similar cat/dog and bird pairs.
-- The classifier used by `class_eval.py` reaches 86.6% on the real CIFAR-10 test set.
+- The classifier used by `class_eval.py` reaches 86.6% on the real CIFAR-10 test set. The original run's accuracy
+  was scored by a different classifier (from a separate notebook, ~79% train accuracy), so the two accuracy columns
+  are only roughly comparable.
 
 | Retrained, 1 step | Retrained, 8 steps | Retrained, 50 steps | Original run, 50 steps |
 | :---: | :---: | :---: | :---: |
