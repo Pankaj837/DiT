@@ -45,6 +45,25 @@ def test_smoke_run_checkpoints_resumes_and_samples(tmp_path):
     assert sorted(p.name for p in out.iterdir()) == ["steps_001.png", "steps_002.png"]
 
 
+def test_resume_does_not_replay_the_first_session(tmp_path, monkeypatch):
+    # Each resumed session must draw new batches, not repeat the ones the first session saw.
+    x = torch.arange(16.0).view(16, 1, 1, 1).expand(16, 3, 32, 32)
+    data = torch.utils.data.TensorDataset(x, torch.zeros(16, dtype=torch.long))
+    loader = torch.utils.data.DataLoader(data, batch_size=4, shuffle=True, drop_last=True)
+    monkeypatch.setattr(train, "get_cifar10_loader", lambda *a, **k: loader)
+    seen, loss = [], train.RectifiedFlow.loss
+
+    def spy(self, model, x1, y):
+        seen.append(x1[:, 0, 0, 0].tolist())
+        return loss(self, model, x1, y)
+
+    monkeypatch.setattr(train.RectifiedFlow, "loss", spy)
+    args = ["--model", "DiT-tiny", "--warmup_steps", "1", "--num_workers", "0", "--ckpt_path", str(tmp_path / "c.pt")]
+    train.main(args + ["--total_steps", "2"])
+    train.main(args + ["--total_steps", "4"])
+    assert len(seen) == 4 and seen[:2] != seen[2:]
+
+
 def test_grad_accumulation_matches_one_big_batch():
     # Two micro-batches of 4 must give the same gradient as one batch of 8 (the loss is a mean).
     from model import build_model

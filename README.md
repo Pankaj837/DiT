@@ -245,7 +245,7 @@ repository; `class_eval.py` implements the same protocol (a CNN trained for 5 ep
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q          # 20 CPU tests, no downloads
+pytest -q          # 24 CPU tests, no downloads
 ruff check . && ruff format --check .
 ```
 
