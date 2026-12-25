@@ -55,7 +55,11 @@ def amp_settings(enabled, device):
     """Pick the mixed-precision dtype: bf16 where the GPU supports it, else fp16 with loss scaling."""
     if not enabled or device != "cuda":
         return False, torch.float32, None
-    if torch.cuda.is_bf16_supported():
+    try:
+        native_bf16 = torch.cuda.is_bf16_supported(including_emulation=False)  # T4 / P100 only emulate bf16
+    except TypeError:  # older torch has no including_emulation argument
+        native_bf16 = torch.cuda.is_bf16_supported()
+    if native_bf16:
         return True, torch.bfloat16, None  # bf16 has fp32's exponent range: no loss scaling needed
     return True, torch.float16, torch.amp.GradScaler("cuda")  # e.g. Kaggle T4 / P100
 
