@@ -155,6 +155,8 @@ def main(argv=None):
         if scaler is not None and ckpt.get("scaler"):
             scaler.load_state_dict(ckpt["scaler"])
         step = ckpt["step"]
+        # Reseed per resume: the seed alone would replay the first session's data order, noise and t.
+        torch.manual_seed(args.seed + step)
         print(f"Resumed from {args.ckpt_path} at step {step}")
     else:
         print("No checkpoint found, starting from scratch.")
