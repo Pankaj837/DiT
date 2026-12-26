@@ -140,7 +140,7 @@ via Inception-based FID:
 |    50 | 174.56 |
 
 FID decreases **monotonically** as step count increases — the expected direction —
-and the drop from 1→8 steps (396 → 222, a 44% relative improvement) happens with
+and the drop from 1→8 steps (397 → 222, a 44% relative improvement) happens with
 only 8 function evaluations. This is the qualitative signature Rectified Flow
 predicts: most of the achievable quality at a given training budget is recovered
 in very few steps, rather than needing 50+.
@@ -173,7 +173,7 @@ This run was trained for **30,000 steps**, well short of convergence for a
 32.5M-parameter model on CIFAR-10 (a fully converged run would target 150k-300k+
 steps). That training budget explains both numbers above:
 
-- **FID is high in absolute terms** (174 at 50 steps, vs. <10 for a converged
+- **FID is high in absolute terms** (175 at 50 steps, vs. <10 for a converged
   model) — the model hasn't finished learning fine image structure yet.
 - **Conditioning accuracy is present but lopsided.** A few visually distinctive
   classes (ship, deer) are already well-separated in the learned distribution,
