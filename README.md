@@ -120,7 +120,8 @@ and evaluated with the same protocol (5,000 samples, CFG 1.5, `fid_eval.py`, `cl
 [`retrained-30k` release](https://github.com/Pankaj837/DiT/releases/tag/retrained-30k):
 
 ```bash
-python sample.py --ckpt_path dit_s2_cifar10_rf_ema_30k.pt --steps 1 2 4 8 50 --cfg_scale 1.5
+python sample.py --ckpt_path dit_s2_cifar10_rf_ema_30k.pt --steps 1 2 4 8 50 --cfg_scale 1.5 \
+    --out_dir outputs/samples
 ```
 
 The sections below describe the **original run** and its numbers, kept as they were reported.
@@ -227,7 +228,7 @@ python train.py --total_steps 30000 --batch_size 128 --amp \
     # re-running the exact same command resumes automatically
 
 python sample.py --ckpt_path checkpoints/ckpt.pt \
-    --steps 1 2 4 8 50 --cfg_scale 1.5
+    --steps 1 2 4 8 50 --cfg_scale 1.5 --out_dir outputs/samples
 
 python fid_eval.py --ckpt_path checkpoints/ckpt.pt \
     --steps 1 2 4 8 50 --n_samples 5000
