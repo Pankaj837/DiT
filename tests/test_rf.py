@@ -38,13 +38,18 @@ def test_sampler_does_not_modify_x_init_and_restores_mode():
     assert not model.training
 
 
-def test_loss_target_is_straight_line_velocity():
-    # A model that always predicts 0 has loss E[(x1 - x0)^2] = E[x1^2] + 1 for x0 ~ N(0, I).
+def test_loss_is_zero_only_for_the_velocity_from_noise_to_data():
+    # Knowing the data x1, the exact velocity at x_t = (1 - t) x0 + t x1 is (x1 - x_t) / (1 - t) = x1 - x0.
+    # It is wrong if time runs the other way, or if the target has the opposite sign.
     torch.manual_seed(0)
-    x1 = torch.full((256, 3, 32, 32), 0.5)
-    zero = ConstantVelocity(0.0)
-    loss = RectifiedFlow().loss(zero, x1, torch.zeros(256, dtype=torch.long))
-    assert abs(loss.item() - 1.25) < 0.01
+    x1 = torch.rand(64, 3, 32, 32, dtype=torch.float64) * 2 - 1
+    y = torch.zeros(64, dtype=torch.long)
+
+    def exact(x, t, y):
+        return (x1 - x) / (1 - t.view(-1, 1, 1, 1))
+
+    assert RectifiedFlow().loss(exact, x1, y) < 1e-6
+    assert RectifiedFlow().loss(lambda x, t, y: -exact(x, t, y), x1, y) > 1
 
 
 def test_loss_backpropagates_into_the_model():

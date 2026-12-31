@@ -38,11 +38,16 @@ def test_unpatchify_inverts_patchify(tiny):
     assert torch.equal(tiny.unpatchify(patches), x)
 
 
-def test_cfg_scale_one_equals_conditional(tiny):
-    torch.nn.init.normal_(tiny.final_layer.linear.weight, std=0.02)  # make outputs non-trivial
+def test_cfg_mixes_conditional_and_unconditional(tiny):
+    for p in tiny.parameters():  # undo the zero init, so that the output depends on the label
+        torch.nn.init.normal_(p, std=0.2)
     tiny.eval()
     x, t, y = batch()
-    assert torch.allclose(tiny.forward_with_cfg(x, t, y, 1.0), tiny(x, t, y), atol=1e-5)
+    cond, uncond = tiny(x, t, y), tiny(x, t, torch.full_like(y, 10))
+    assert (cond - uncond).abs().mean() > 0.01
+    for scale in (0.0, 1.0, 1.5):
+        expected = uncond + scale * (cond - uncond)
+        assert torch.allclose(tiny.forward_with_cfg(x, t, y, scale), expected, atol=1e-4)
 
 
 def test_label_dropout_only_in_training(tiny):

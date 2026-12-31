@@ -7,9 +7,9 @@ Core idea (Liu et al., "Flow Straight and Fast", 2022 / used in SD3, Flux):
   - The "velocity" along this path is constant: v = dx_t/dt = x1 - x0
   - Train a network v_theta(x_t, t, y) to regress this velocity with simple MSE.
   - Sampling = integrating the ODE dx/dt = v_theta(x_t, t, y) from t=0 (noise) to t=1 (data)
-    with as few or as many Euler steps as you like. Because the *target* path is straight,
-    the *learned* field tends to be much straighter than a DDPM score field, so you need far
-    fewer integration steps to get a good sample.
+    with as few or as many Euler steps as you like. The learned field is the *average* velocity
+    of all the straight lines through x_t, so its paths still bend: one step gives a blurry class
+    average, and quality improves with more steps.
 """
 
 import torch
@@ -39,7 +39,7 @@ class RectifiedFlow:
 
         shape:     (B, C, H, W)
         y:         (B,) class labels
-        num_steps: number of Euler steps (1 step = a single function evaluation)
+        num_steps: number of Euler steps (one network evaluation each, two with guidance)
         cfg_scale: 1.0 = plain conditional, > 1.0 = classifier-free guidance
         x_init:    optional starting noise of `shape`; drawn from N(0, I) when omitted
 

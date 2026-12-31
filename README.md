@@ -11,10 +11,10 @@ with the **Rectified Flow** objective — the straight-line flow-matching formul
 used in Stable Diffusion 3 and Flux — for class-conditional image generation on
 CIFAR-10.
 
-The core question this project investigates: **does Rectified Flow's theoretical
-promise of near-straight ODE trajectories actually translate into graceful quality
-degradation at low sampling-step counts?** This is measured directly with a
-step-count ablation (1 → 50 Euler steps) evaluated via FID.
+The core question this project investigates: **how much image quality is left when a
+Rectified Flow model samples with very few steps?** It is measured with a step-count
+ablation (1 → 50 Euler steps) evaluated via FID. Short answer: 8 steps are usable
+(FID 46.5 vs 38.7 at 50), 1 and 2 steps are not (332 and 143).
 
 ---
 
@@ -27,7 +27,7 @@ step-count ablation (1 → 50 Euler steps) evaluated via FID.
 | Dataset    | CIFAR-10, class-conditional (10 classes)                                                 |
 | Guidance   | Classifier-free guidance (CFG), 10% label dropout during training                        |
 | Training   | 30,000 steps, bf16, AdamW, cosine LR, EMA weights                                        |
-| Evaluation | FID (5k samples) at 1/2/4/8/50 sampling steps; class-conditioning accuracy (1,000 samples) |
+| Evaluation | FID (5k samples vs 5k training images) at 1/2/4/8/50 sampling steps; class-conditioning accuracy (1,000 samples) |
 | Hardware   | Kaggle free-tier GPU (T4/P100), session-limited                                          |
 
 ---
@@ -46,9 +46,12 @@ loss     = MSE(v_theta(x_t, t, y), v_target)
 ```
 
 Sampling is just Euler integration of `dx/dt = v_theta(x_t, t, y)` from `t=0` to `t=1`.
-Because the _training target_ is a straight path, the _learned_ field tends to be
-much straighter than a DDPM score field — in principle allowing high-quality samples
-in far fewer integration steps. That claim is what this project tests empirically.
+Straight _training_ paths do not make the _learned_ paths straight. Many noise-image lines
+cross at the same `x_t`, and the network learns their average velocity, so the sampling paths
+still bend. At `t=0` that average is (class mean - noise): a single Euler step gives nearly the
+same blurry class average whatever the noise. Liu et al. straighten the paths with a second
+round of training ("reflow"), which this project does not do. It has no DDPM/DDIM baseline
+either, so it shows how this model behaves at few steps, not that it beats other samplers.
 
 ## Architecture
 
@@ -83,11 +86,13 @@ that constraint rather than around it being an inconvenience:
 ### Retrained after the bug fixes (same 30k-step budget)
 
 Testing this repository surfaced bugs in the code behind the original run (see
-[Known issues in the reported run](#known-issues-in-the-reported-run)): above all, adaLN-Zero was silently
-undone at initialization, and the EMA weights still held about 5% of the random init. After fixing them, the
-model was retrained with **the same recipe and budget** — DiT-S/2, 30,000 steps, effective batch 128
+[Known issues in the reported run](#known-issues-in-the-reported-run)): the initialization was wrong
+(adaLN-Zero was silently undone, among other things), and the EMA weights still held about 5% of the random init. After fixing
+them, the model was retrained with **the same training budget** — DiT-S/2, 30,000 steps, effective batch 128
 (`--batch_size 32/64 --grad_accum 4/2` to fit a 6 GB RTX 3050 Laptop GPU), bf16, cosine LR, plus `--ema_warmup` —
-and evaluated with the same protocol (5,000 samples, CFG 1.5, `fid_eval.py`, `class_eval.py`).
+and evaluated with 5,000 samples at CFG 1.5 (`fid_eval.py`, `class_eval.py`). FID compares them with the first 5,000
+training images; so few images push FID up, so these values are not comparable with published 50k-sample FIDs. The FID
+code also had small fixes between the two runs (last rows of the known-issues table).
 
 | Sampling steps | FID, original run | FID, retrained |
 | ---: | ---: | ---: |
@@ -103,11 +108,12 @@ and evaluated with the same protocol (5,000 samples, CFG 1.5, `fid_eval.py`, `cl
 | Best / worst class | ship 100% / horse 0% | frog 92% / dog 51% |
 
 - **4.5x lower FID at 50 steps** and **4.8x lower at 8 steps**, from the same number of training steps: the
-  original run's poor quality was mostly the bugs, not the step budget.
-- The step-count trend now matches what Rectified Flow promises: **8 steps already reach FID 46.5**, within 8 points
-  of 50 steps.
-- Conditioning now works for every class (51-92%) instead of only ship and deer; the hardest classes are the
-  visually similar cat/dog and bird pairs.
+  step budget was not what held the original run back. The fixes were applied together, so their separate shares are unknown.
+- **8 steps already reach FID 46.5**, within 8 points of 50 steps. With guidance each step runs the network twice
+  (with and without the label), so that is 16 network evaluations per image instead of 100.
+- **1 and 2 steps fail.** In the 1-step grid the 8 images of a class are almost the same blur: they differ by 3 of 255 grey
+  levels on average, against 52 at 50 steps. This is the class average described in [Why Rectified Flow](#why-rectified-flow).
+- Conditioning now works for every class (51-92%, from 100 images each, so give or take up to 10 points).
 - The classifier used by `class_eval.py` reaches 86.6% on the real CIFAR-10 test set. The original run's accuracy
   was scored by a different classifier (from a separate notebook, ~79% train accuracy), so the two accuracy columns
   are only roughly comparable.
@@ -124,7 +130,7 @@ python sample.py --ckpt_path dit_s2_cifar10_rf_ema_30k.pt --steps 1 2 4 8 50 --c
     --out_dir outputs/samples
 ```
 
-The sections below describe the **original run** and its numbers, kept as they were reported.
+The sections below describe the **original run**. Its numbers are kept as they were reported.
 
 ### FID vs. number of sampling steps (original run)
 
@@ -139,11 +145,9 @@ via Inception-based FID:
 |     8 | 222.46 |
 |    50 | 174.56 |
 
-FID decreases **monotonically** as step count increases — the expected direction —
-and the drop from 1→8 steps (397 → 222, a 44% relative improvement) happens with
-only 8 function evaluations. This is the qualitative signature Rectified Flow
-predicts: most of the achievable quality at a given training budget is recovered
-in very few steps, rather than needing 50+.
+FID decreases as the step count increases, which any ODE sampler should show, so this
+is a sanity check and not evidence for Rectified Flow in particular. The images were poor
+at every step count.
 
 ### Class-conditioning accuracy (original run)
 
@@ -169,23 +173,13 @@ image realism?
 
 ### Interpretation (original run)
 
-This run was trained for **30,000 steps**, well short of convergence for a
-32.5M-parameter model on CIFAR-10 (a fully converged run would target 150k-300k+
-steps). That training budget explains both numbers above:
+**My first diagnosis was wrong.** I blamed the high FID and the lopsided class accuracy on the
+short training (30,000 steps). Retraining with the bugs fixed and the *same* number of steps gave
+FID 38.7 and 73.2%, so the budget was not the main cause.
 
-- **FID is high in absolute terms** (175 at 50 steps, vs. <10 for a converged
-  model) — the model hasn't finished learning fine image structure yet.
-- **Conditioning accuracy is present but lopsided.** A few visually distinctive
-  classes (ship, deer) are already well-separated in the learned distribution,
-  while visually similar classes (cat/dog, plane/bird) are still confused. This is
-  a textbook signature of a class-conditional generator that's _partway through_
-  learning to separate its class manifolds, not a broken conditioning mechanism —
-  the CFG and label-embedding implementation are the same regardless of training
-  length.
-
-In other words: this run validates the **pipeline and the Rectified Flow step-count
-trend**, at reduced training scale. The natural next step is more training steps,
-not a different method.
+The 100% for ship and 97% for deer do not prove that those classes were learned either: a classifier
+that puts most blurry images into a few favourite classes gives the same table. The predictions of
+that run were not saved, so this cannot be checked any more.
 
 ## Known issues in the reported run
 
@@ -194,15 +188,16 @@ They are fixed now; the reported numbers still come from the original run and we
 
 | Issue in the original code | Effect on the reported run | Fixed |
 |---|---|---|
-| `DiT.__init__` zero-initialized the adaLN modulation layers, then re-initialized every `nn.Linear` with Xavier | **No adaLN-Zero**: blocks did not start as the identity, which slows and destabilizes early training | Reference DiT init order; a test checks every block is the identity at init |
-| EMA with a constant decay of 0.9999 from step 0 | After 30k steps ~5% of the EMA weights were still the random init (0.9999³⁰⁰⁰⁰ ≈ 0.05), and samples come from the EMA | `--ema_warmup` ramps the decay up (off by default so the original run stays reproducible) |
+| `DiT.__init__` zero-initialized the adaLN modulation layers, then re-initialized every `nn.Linear` with Xavier | **No adaLN-Zero**: blocks did not start as the identity, and the output layer did not start at zero | Reference DiT init order; a test checks every block is the identity at init |
+| Label embedding, timestep MLP and patch embedding used other initial values than the reference DiT (label embedding: standard deviation 1.0 instead of 0.02) | Unknown on its own; changed together with the row above | Reference DiT values |
+| EMA with a constant decay of 0.9999 from step 0 | After 30k steps ~5% of the EMA weights were still the random init (0.9999³⁰⁰⁰⁰ ≈ 0.05), and samples come from the EMA | `--ema_warmup` ramps the decay up. It also averages over fewer steps: the decay reaches 0.9997, not 0.9999, by step 30,000 |
 | `--amp` always used bf16 | Kaggle's T4 / P100 have no native bf16, so mixed precision gave little or no speed-up | bf16 where supported, otherwise fp16 with loss scaling |
 | Checkpoints stored one fewer step than completed | A resumed run repeated one update | `step` now counts completed updates |
+| After a resume, `train.py` repeated the same order of images and noise as the session before | The retrained run also used that version, so any session it resumed saw repeated batches; probably a small effect | The seed now depends on the step reached |
 | FID's real images were randomly flipped training images, recomputed for each step count, with no seed | Small run-to-run noise in FID | Real statistics computed once from un-augmented images; seeded samples |
 | `sample.py` / `fid_eval.py` `--use_ema` could not be switched off | — | `--no_ema` |
 
-Both training bugs biased the original run towards *worse* samples. Retraining with the fixes at the same budget
-confirmed it: FID at 50 steps fell from 174.56 to 38.68 (see the top of [Results](#results)).
+Retraining with all the fixes at the same budget gave much better samples: FID at 50 steps fell from 174.56 to 38.68 (see the top of [Results](#results)).
 
 ## Sample grids (original run)
 
@@ -223,8 +218,9 @@ pip install -r requirements.txt
 python model.py                                   # forward pass shapes + parameter count
 python train.py --smoke_test --ckpt_path /tmp/smoke.pt   # whole training loop on CPU in seconds, no download
 
-python train.py --total_steps 30000 --batch_size 128 --amp \
+python train.py --total_steps 30000 --batch_size 128 --amp --ema_warmup \
     --ckpt_path checkpoints/ckpt.pt
+    # the retrained run's recipe; on a 6 GB GPU use --batch_size 32 --grad_accum 4
     # re-running the exact same command resumes automatically
 
 python sample.py --ckpt_path checkpoints/ckpt.pt \
@@ -237,10 +233,10 @@ python class_eval.py --ckpt_path checkpoints/ckpt.pt \
     --n_per_class 100 --steps 50 --cfg_scale 1.5
 ```
 
-Add `--ema_warmup` to the training command for new runs. All scripts take `--seed` (default 0) and
+The original run cannot be repeated with this code, because the initialization is fixed. All scripts take `--seed` (default 0) and
 `--help` lists every option.
 
-The class-conditioning accuracy above was measured in a separate notebook that is not in this
+The original run's class-conditioning accuracy was measured in a separate notebook that is not in this
 repository; `class_eval.py` implements the same protocol (a CNN trained for 5 epochs on real CIFAR-10,
 100 samples per class) so new runs can be checked the same way.
 
@@ -253,7 +249,7 @@ ruff check . && ruff format --check .
 ```
 
 The tests cover the model (shapes, parameter count, identity-at-init, patchify round trip, CFG, label
-dropout), the sampler (Euler is exact for a constant velocity field), the loss target, the LR and EMA
+dropout), the sampler (Euler is exact for a constant velocity field), the loss (time direction and target), the LR and EMA
 schedules, and a full train → checkpoint → resume → sample run on a tiny model.
 
 ## What I'd do with more compute
